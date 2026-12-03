@@ -1,5 +1,7 @@
-# Paste this file into Container Manager > Project on Synology.
-# To build on the NAS instead, remove the "image" line and uncomment "build".
+# x86 Linux server (e.g. i5-8500, 16 GB): put this file and deploy.sh in one
+# folder, then 'sudo ./deploy.sh'. Synology: Container Manager > Project.
+# The image exists for amd64 and arm64. To build locally instead, remove the
+# "image" line and uncomment "build".
 
 services:
   fbclient:
@@ -9,7 +11,7 @@ services:
     restart: unless-stopped
 
     ports:
-      # Left: port on the NAS (the J2ME app's prod build uses 5080).
+      # Left: port on the server (the J2ME app's prod build uses 5080).
       # Right: port inside the container (leave as is).
       - "5080:8080"
 
@@ -18,7 +20,7 @@ services:
       - ./data:/data
 
     # Chromium needs more shared memory than Docker's 64 MB default.
-    shm_size: "512m"
+    shm_size: "1g"
 
     environment:
       - TZ=Asia/Ho_Chi_Minh
@@ -26,9 +28,13 @@ services:
       # enter the same value in the app (Menu > Settings > Access key).
       # - TOKEN=change-me
       # Close a phone's browser after this many idle minutes (frees RAM).
-      - IDLE_MIN=5
-      # Close the Messenger (desktop) browser after this many minutes unused.
-      - DESK_IDLE_MIN=2
+      # 16 GB allows longer than the NAS's 5: reopening takes seconds.
+      - IDLE_MIN=30
+      # Close the Messenger / Facebook tab after this many minutes unused.
+      - DESK_IDLE_MIN=10
+      - MOB_IDLE_MIN=10
+      # Renderer processes per browser (2 on a small NAS).
+      - RENDERER_LIMIT=4
       # Update yt-dlp on every start (Facebook changes break old versions).
       - YTDLP_AUTO_UPDATE=1
 

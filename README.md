@@ -12,20 +12,25 @@ backlight helper for video: BlackBerry refuses to install a jar that mentions No
 preverified (class 45 + StackMap) for real phones (Nokia E6 / S60). On its first start the app asks
 for the server address (e.g. `http://192.168.1.10:5080`); Menu → Settings → Server changes it.
 
-## Deploy on Synology NAS (Docker)
-1. Container Manager → Project → Create, paste [`docker-compose.yml`](docker-compose.yml)
-   (image `ghcr.io/leeanh1999/fbclient:latest`, **arm64 only**, port **5080**; on an x86 NAS use
-   `build: ./server` in the compose file instead of `image`).
+## Deploy with Docker (x86 server or Synology NAS)
+1. Put [`docker-compose.yml`](docker-compose.yml) and [`deploy.sh`](deploy.sh) in one folder on the
+   server (Synology: Container Manager → Project → Create, paste the compose file). Image
+   `ghcr.io/leeanh1999/fbclient:latest`, **amd64 + arm64**, port **5080**.
 2. The image always connects to Facebook directly (no proxy in production).
-3. Updates: put [`deploy.sh`](deploy.sh) next to the compose file and run `sudo ./deploy.sh`
-   (pulls the image, restarts, waits for health, copies the latest app release to `APP_DIR`).
+3. Start / update: `sudo ./deploy.sh` (pulls the image, restarts, waits for health, copies the
+   latest app release to `APP_DIR`, default `/share-folder/symbian`; `APP_DIR=` skips it).
+4. Moving from the NAS: copy its `data/` folder next to the new compose file first, so each phone
+   keeps its Facebook login.
 
-The image uses Playwright Chromium (`CHANNEL=`; Google Chrome has no ARM build). Videos play in
+The compose file is tuned for an i5-8500 / 16 GB server: `IDLE_MIN=30`, `DESK_IDLE_MIN` /
+`MOB_IDLE_MIN=10`, `RENDERER_LIMIT=4`, `shm_size: 1g` (server defaults: 5 / 2 / 2 / 2, for a small
+NAS). The image uses Playwright Chromium (`CHANNEL=`; Google Chrome has no ARM build). Videos play in
 the phone's native player, so Chromium's missing H.264 codec doesn't matter. Each phone uses
 roughly 0.6–1 GB RAM while active.
 
-CI (`.github/workflows`): `docker.yml` builds the arm64 image natively on GitHub's ARM runner
-(`ubuntu-24.04-arm`, ~2–3 min; QEMU took 10+), smoke-tests it and pushes it to GHCR;
+CI (`.github/workflows`): `docker.yml` builds amd64 (`ubuntu-24.04`) and arm64 (`ubuntu-24.04-arm`)
+natively in parallel (QEMU took 10+ min), smoke-tests each, then merges them into one multi-platform
+tag on GHCR;
 `j2me.yml` builds the app and checks the bytecode. Each runs only for its own part: `server/**` →
 image, `client/**` → app; docs-only commits build nothing. A push that changes both the app and
 the server makes a new release (`v<a>.<b+1>.<run>`) with the app; one that changes only the app

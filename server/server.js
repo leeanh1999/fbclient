@@ -25,6 +25,9 @@ const MOB_IDLE_MS = parseInt(process.env.MOB_IDLE_MIN || '2', 10) * 60000;
 // Google Chrome has the H.264/AAC codecs Facebook videos need; bundled
 // Chromium does not. Set CHANNEL= (empty) to use bundled Chromium.
 const CHANNEL = process.env.CHANNEL === undefined ? 'chrome' : process.env.CHANNEL;
+// Renderer processes per browser: 2 keeps a small NAS/phone within RAM; a
+// desktop server (e.g. i5-8500, 16 GB) can allow more.
+const RENDERER_LIMIT = Math.max(1, parseInt(process.env.RENDERER_LIMIT || '2', 10) || 2);
 const YTDLP = process.env.YTDLP || 'yt-dlp';
 // Extra yt-dlp arguments, space separated (e.g. "--limit-rate 2M").
 const YTDLP_EXTRA_ARGS = (process.env.YTDLP_EXTRA_ARGS || '').split(/\s+/).filter(Boolean);
@@ -1639,10 +1642,10 @@ async function launchBrowser(s) {
       // read them back; keep Facebook's Content-Security-Policy out of it.
       bypassCSP: true,
       // Less memory and background work: no extensions, sync, translate,
-      // component updates or audio, at most two renderers per browser.
+      // component updates or audio, at most RENDERER_LIMIT renderers per browser.
       args: ['--disable-dev-shm-usage', '--deny-permission-prompts', '--disable-extensions', '--disable-sync',
         '--disable-background-networking', '--disable-component-update', '--disable-default-apps', '--no-first-run',
-        '--mute-audio', '--renderer-process-limit=2', '--disable-features=Translate,MediaRouter,OptimizationHints'],
+        '--mute-audio', '--renderer-process-limit=' + RENDERER_LIMIT, '--disable-features=Translate,MediaRouter,OptimizationHints'],
     };
     if (PROXY) opts.proxy = { server: PROXY };
     if (CHANNEL) opts.channel = CHANNEL;

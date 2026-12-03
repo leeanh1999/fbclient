@@ -43,7 +43,8 @@ is given), saves it in RMS, and Settings changes it later.
 through `app.connUrl()` (BlackBerry transport suffix).
 
 Docker / deploy: `docker build server`; the published image is `ghcr.io/leeanh1999/fbclient`
-(**arm64 only**, Synology NAS, host port 5080). `deploy.sh` runs on the NAS. A push to main that
+(**amd64 + arm64**, merged from two native CI jobs; now an i5-8500 / 16 GB x86 Linux server, before a
+Synology NAS; host port 5080). `deploy.sh` runs on that server. A push to main that
 changes `client/**` rebuilds the app: if it also changes `server/**` it makes a new GitHub release
 (`v<a>.<b+1>.<run number>`), otherwise it replaces `FbClient(-bb).jar/.jad` in the latest release
 (MIDlet-Version = that release's a.b + the run number, always increasing).

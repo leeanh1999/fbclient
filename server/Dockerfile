@@ -1,12 +1,12 @@
-# Built for an ARM64 Synology NAS (CI publishes linux/arm64 only).
+# CI publishes linux/amd64 (x86 server, e.g. i5-8500) and linux/arm64 (Android phone).
 FROM node:22-bookworm-slim
 
 # Set by CI so the log says which build is running.
 ARG BUILD_VERSION=dev
 
-# CHANNEL empty: use Playwright's Chromium directly. Google Chrome has no
-# ARM build, and trying it first on every browser launch only costs time.
-# NODE_ENV=production also means no proxy: the NAS reaches Facebook directly.
+# CHANNEL empty: use Playwright's Chromium directly on every architecture
+# (Google Chrome has no ARM build; videos play on the phone, not in Chromium).
+# NODE_ENV=production also means no proxy: the server reaches Facebook directly.
 ENV NODE_ENV=production \
     PORT=8080 \
     DATA_DIR=/data \

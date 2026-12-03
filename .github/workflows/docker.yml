@@ -1,8 +1,8 @@
 name: Build Docker image
 
 # Only when the server changes: commits touching the J2ME app (j2me.yml),
-# the Android scripts or docs don't need a new image (the NAS would pull and
-# restart for nothing).
+# the Android scripts or docs don't need a new image (the server would pull
+# and restart for nothing).
 on:
   push:
     branches: [main]
@@ -25,10 +25,21 @@ env:
   IMAGE: ghcr.io/${{ github.repository }}
 
 jobs:
-  # The server runs on an ARM NAS: build arm64 only, natively on GitHub's
-  # ARM runner (QEMU emulation took 10+ minutes).
+  # amd64 (x86 server, e.g. i5-8500) and arm64 (rooted Android phone), each
+  # built natively on its own runner (QEMU emulation took 10+ minutes), then
+  # merged into one multi-platform tag.
   build:
-    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
       packages: write
@@ -47,12 +58,12 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: server
-          platforms: linux/arm64
+          platforms: ${{ matrix.platform }}
           load: true
           tags: fbclient:test
           build-args: BUILD_VERSION=${{ steps.info.outputs.version }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
 
       # Run as in production (no proxy) on a local page, so the test doesn't
       # depend on Facebook: check that the browser renders a frame, the
@@ -87,6 +98,58 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Same build as tested above, straight from the cache, pushed untagged
+      # by digest; the merge job tags all platforms together.
+      - name: Push by digest
+        id: push
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: server
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          build-args: BUILD_VERSION=${{ steps.info.outputs.version }}
+          cache-from: type=gha,scope=${{ matrix.arch }}
+
+      - name: Save digest
+        if: github.event_name != 'pull_request'
+        run: |
+          mkdir -p /tmp/digests
+          d='${{ steps.push.outputs.digest }}'
+          touch "/tmp/digests/${d#sha256:}"
+
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: digest-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digest-*
+          merge-multiple: true
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Image tags
         id: meta
         uses: docker/metadata-action@v5
@@ -98,15 +161,10 @@ jobs:
             type=semver,pattern={{version}}
             type=sha,format=short
 
-      # Same build as tested above, straight from the cache.
-      - name: Push to GHCR (arm64)
-        if: github.event_name != 'pull_request'
-        uses: docker/build-push-action@v6
-        with:
-          context: server
-          platforms: linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: BUILD_VERSION=${{ steps.info.outputs.version }}
-          cache-from: type=gha
+      - name: Push multi-platform tags (amd64 + arm64)
+        working-directory: /tmp/digests
+        run: |
+          docker buildx imagetools create \
+            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
+            $(printf '${{ env.IMAGE }}@sha256:%s ' *)
+          docker buildx imagetools inspect '${{ env.IMAGE }}:${{ steps.meta.outputs.version }}'

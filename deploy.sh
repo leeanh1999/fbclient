@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Update fbclient on a Synology NAS: pull the new image, restart the
-# container, wait until it is healthy, then remove the old image.
-# Put this file next to compose.yaml / docker-compose.yml on the NAS.
+# Update fbclient on a Docker host (x86 Linux server such as an i5-8500, or
+# an ARM64 Synology NAS): pull the new image, restart the container, wait
+# until it is healthy, then remove the old image.
+# Put this file next to compose.yaml / docker-compose.yml on the server.
 #
 #   sudo ./deploy.sh
 #
@@ -16,7 +17,7 @@
 #            (default: /share-folder/symbian; "APP_DIR=" skips this step)
 set -euo pipefail
 
-# DSM's Task Scheduler runs with a short PATH; docker lives in /usr/local/bin.
+# Cron / DSM's Task Scheduler run with a short PATH; docker may live in /usr/local/bin.
 export PATH="/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin:$PATH"
 
 IMAGE=ghcr.io/leeanh1999/fbclient
@@ -30,8 +31,8 @@ RELEASE_URL=https://github.com/leeanh1999/fbclient/releases/latest/download
 say() { printf '\n==> %s\n' "$*"; }
 die() { printf '\n!! %s\n' "$*" >&2; exit 1; }
 
-# Docker on Synology only runs as root.
-if [ "$(id -u)" -ne 0 ]; then
+# Root, unless this user can already use Docker (e.g. in the 'docker' group).
+if [ "$(id -u)" -ne 0 ] && ! docker info >/dev/null 2>&1; then
   exec sudo -E PROJECT="$PROJECT" PORT="$PORT" DIR="$DIR" FILE="${FILE:-}" APP_DIR="$APP_DIR" FORCE="${FORCE:-}" "$0" "$@"
 fi
 
@@ -41,7 +42,7 @@ if docker compose version >/dev/null 2>&1; then
 elif command -v docker-compose >/dev/null 2>&1; then
   COMPOSE=(docker-compose)
 else
-  die "docker compose not found. Install Container Manager from Package Center."
+  die "docker compose not found. Install the Docker compose plugin (Synology: Container Manager)."
 fi
 
 cd "$DIR"
@@ -55,10 +56,10 @@ fi
 echo "Compose file: $DIR/$FILE"
 COMPOSE+=(-f "$FILE" -p "$PROJECT")
 
-# The image is built for arm64 only.
+# The image is published for amd64 and arm64.
 case "$(uname -m)" in
-  aarch64|arm64) ;;
-  *) die "NAS architecture $(uname -m): the image only exists for arm64 (build it locally: 'build: ./server' in the compose file)." ;;
+  x86_64|amd64|aarch64|arm64) ;;
+  *) die "Architecture $(uname -m): the image only exists for amd64 and arm64 (build it locally: 'build: ./server' in the compose file)." ;;
 esac
 
 OLD=$(docker image inspect -f '{{.Id}}' "$IMAGE:latest" 2>/dev/null || true)
