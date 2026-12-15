@@ -1079,7 +1079,35 @@ function pageHelpers() {
   };
   // Where to tap in post k (viewport CSS px) for: like, comment, share,
   // author (avatar), post (the body, else the meta line), media i.
+  // The element feedTarget aimed at (data-fbc-tap), for a click from script
+  // when the mouse click opened nothing.
+  const tapMark = (t) => {
+    for (const e of document.querySelectorAll('[data-fbc-tap]')) if (e !== t) e.removeAttribute('data-fbc-tap');
+    if (t) t.setAttribute('data-fbc-tap', '1');
+  };
+  const tapScript = () => {
+    const e = document.querySelector('[data-fbc-tap]');
+    if (!e) return false;
+    (e.closest('a[href], button, [role="button"], [role="link"]') || e).click();
+    return true;
+  };
+  // What is really under (x, y), for the log when a tap opened nothing.
+  const hitAt = (x, y, k) => {
+    const name = (e) => e.tagName.toLowerCase() + (e.getAttribute('role') ? `[${e.getAttribute('role')}]` : '') +
+      (e.getAttribute('aria-label') ? `"${e.getAttribute('aria-label').slice(0, 40)}"` : '');
+    const el = document.elementFromPoint(x, y);
+    if (!el) return 'nothing at the point';
+    const block = feedBlock(k);
+    const mark = document.querySelector('[data-fbc-tap]');
+    const btn = el.closest('a[href], button, [role="button"], [role="link"]');
+    const dialogs = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]'))
+      .filter((d) => d.getBoundingClientRect().width > 0).length;
+    return [name(el), btn ? 'in ' + name(btn) : 'no button', !block ? 'post gone' : block.contains(el) ? 'in post' : 'OUTSIDE post',
+      mark ? (mark === el || mark.contains(el) ? 'on target' : 'NOT on target ' + name(mark)) : 'no target',
+      'dialogs ' + dialogs, 'text "' + (el.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 40) + '"'].join(' | ');
+  };
   const feedTarget = (k, what, i) => {
+    tapMark(null);
     const el = feedBlock(k);
     if (!el) return null;
     const p = feedParts(el);
@@ -1097,6 +1125,7 @@ function pageHelpers() {
       // one, the body text, or the meta line (time).
       t = p.footer[1];
       if (t) {
+        tapMark(t);
         t.scrollIntoView({ block: 'center', behavior: 'instant' });
         const r = t.getBoundingClientRect();
         return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
@@ -1109,6 +1138,7 @@ function pageHelpers() {
       t = areas[0] || el.querySelector('[data-action-id]');
     }
     if (!t) return null;
+    tapMark(t);
     t.scrollIntoView({ block: 'center', behavior: 'instant' });
     const r = t.getBoundingClientRect();
     return { x: r.left + Math.min(r.width / 2, 40), y: r.top + r.height / 2 };
@@ -1715,7 +1745,7 @@ function pageHelpers() {
       });
   };
 
-  window.__fbc = { move, target, reveal, controls, controlBoxes, videoAt, rect, scrollAt, textDump, pageDump, scrollPos, paneTo, dumpKey, pinnedAt,
+  window.__fbc = { move, target, reveal, controls, controlBoxes, tapScript, hitAt, videoAt, rect, scrollAt, textDump, pageDump, scrollPos, paneTo, dumpKey, pinnedAt,
     needs, readerDump, readerTarget, readerCount, feedDump, feedTarget, feedCount: () => feedBlocks().length,
     chatList, chatThread, chatTarget, chatScroll, chatKeys: () => chatRows().map((a) => chatKey(a.getAttribute('href'))), chatState: () => (chatLog() ? 'thread' : chatRows().length ? 'list' : ''),
     clear: () => mark(null) };
@@ -2673,10 +2703,51 @@ function feedCount(v) {
   return v.page.evaluate(() => (window.__fbc ? window.__fbc.feedCount() : 0)).catch(() => 0);
 }
 
-// Waits until the page has at least min post blocks, at most ms.
-async function waitPosts(v, min, ms) {
+// Waits until the page has at least min post blocks, at most ms. still: also
+// done once there are 2 or more and the count has not grown for that long (a
+// short view, e.g. 320x240, renders only 2-3 posts: waiting for 4 always took
+// the full ms).
+async function waitPosts(v, min, ms, still) {
   const end = Date.now() + ms;
-  while (Date.now() < end && await feedCount(v) < min) await sleep(250);
+  let n = await feedCount(v);
+  let since = Date.now();
+  while (Date.now() < end && n < min) {
+    await sleep(250);
+    const m = await feedCount(v);
+    if (m !== n) {
+      n = m;
+      since = Date.now();
+    } else if (still && n >= 2 && Date.now() - since >= still) {
+      break;
+    }
+  }
+}
+
+// A screenshot of the page with a red dot at (x, y), kept as
+// <DATA_DIR>/debug/<name>.jpg and served at /debug/<name>.jpg (with the
+// access key), to see what a tap that did nothing landed on.
+const DEBUG_DIR = path.join(DATA_DIR, 'debug');
+
+async function debugShot(page, name, x, y) {
+  try {
+    fs.mkdirSync(DEBUG_DIR, { recursive: true });
+    await page.evaluate(([px, py]) => {
+      const d = document.createElement('div');
+      d.id = '__fbc_dot';
+      d.style.cssText = `position:fixed;left:${px - 6}px;top:${py - 6}px;width:12px;height:12px;border-radius:6px;` +
+        'background:red;border:2px solid #fff;z-index:2147483647;pointer-events:none';
+      document.documentElement.appendChild(d);
+    }, [x, y]);
+    const buf = await page.screenshot({ type: 'jpeg', quality: 70, timeout: 10000 });
+    fs.writeFileSync(path.join(DEBUG_DIR, name + '.jpg'), buf);
+  } catch (e) {
+    log('debug', e.message.split('\n')[0]);
+  } finally {
+    await page.evaluate(() => {
+      const d = document.getElementById('__fbc_dot');
+      if (d) d.remove();
+    }).catch(() => {});
+  }
 }
 
 // Merge a dump into s.feed (ordered posts). New posts go after the post that
@@ -2784,7 +2855,7 @@ async function feedAction(s, q) {
     }
     // The feed renders a moment after the document, a few posts at a time
     // (also on a page that was just opened for a new session).
-    if (await feedCount(v) < 2) await waitPosts(v, 4, 6000);
+    if (await feedCount(v) < 2) await waitPosts(v, 4, 6000, 800);
   } else if (op === 'more') {
     // To the bottom (one step on the way, for lazy images), then answer as
     // soon as new posts are in.
@@ -2819,6 +2890,10 @@ async function feedAction(s, q) {
       out.err = 'Post not found, reload the feed';
     } else {
       const before = page.url();
+      const k = q.get('k') || '';
+      // What the mouse will hit, for the log if nothing opens.
+      const hit = await page.evaluate(([x, y, kk]) => (window.__fbc ? window.__fbc.hitAt(x, y, kk) : ''), [t.x, t.y, k])
+        .catch((e) => e.message.split('\n')[0]);
       await page.mouse.click(t.x, t.y);
       s.clickAt = Date.now();
       if (FEED_OPEN.has(op)) {
@@ -2828,7 +2903,16 @@ async function feedAction(s, q) {
           for (let end = Date.now() + ms; page.url() === before && Date.now() < end;) await sleep(150);
           return page.url() !== before;
         };
-        let ok = op === 'share' || await opened(op === 'media' ? 4000 : 8000);
+        let ok = op === 'share' || await opened(op === 'media' ? 4000 : 5000);
+        if (!ok && op !== 'media') {
+          // The mouse click opened nothing (something over the spot, or a
+          // control that ignores it): click the element itself from script.
+          const done = await page.evaluate(() => !!(window.__fbc && window.__fbc.tapScript())).catch(() => false);
+          if (done) {
+            ok = await opened(5000);
+            if (ok) log('feed', s.id, op, 'opened by script click; mouse hit:', hit);
+          }
+        }
         if (!ok && op === 'media') {
           // A photo that opens nothing at this width: open its post.
           await page.keyboard.press('Escape').catch(() => {});
@@ -2845,7 +2929,8 @@ async function feedAction(s, q) {
           syncView(v);
           return out;
         }
-        log('feed', s.id, op, 'tap opened nothing at', Math.round(t.x), Math.round(t.y), page.url());
+        log('feed', s.id, op, 'tap opened nothing at', Math.round(t.x), Math.round(t.y), page.url(), '| hit:', hit);
+        await debugShot(page, 'feed-tap', t.x, t.y);
         out.err = 'Could not open it, try again';
       } else {
         await sleep(800); // like: the button turns blue
@@ -3874,6 +3959,17 @@ async function handle(req, res) {
   if (u.pathname === '/m') return serveChat(res, q);
   if (u.pathname === '/p') return serveReader(res, q);
   if (u.pathname === '/c') return serveControls(res, q);
+  const dm = /^\/debug\/([a-z0-9-]+\.jpg)$/.exec(u.pathname);
+  if (dm) {
+    const p = path.join(DEBUG_DIR, dm[1]);
+    if (!fs.existsSync(p)) {
+      res.writeHead(404);
+      return res.end('none yet');
+    }
+    const body = fs.readFileSync(p);
+    res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': body.length, 'Cache-Control': 'no-store' });
+    return res.end(body);
+  }
   if (u.pathname === '/vs') {
     res.writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' });
     return res.end(videoStatus(q.get('k') || ''));
