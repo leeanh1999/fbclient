@@ -9,7 +9,9 @@ import javax.microedition.lcdui.Image;
  *
  * Keys: arrows move the focus between links/buttons (the server highlights
  * it and scrolls to it), FIRE/5 presses it, 2/8 scroll page, 4/6 scroll
- * sideways, 1 back, 3 refresh, 7 URL, 9 Enter, 0 type text,
+ * sideways, 1 back, 3 refresh, 7 URL, 9 Enter, 0 type text (on login and
+ * PIN pages: the page's fields and choices as a list, also FIRE with
+ * nothing focused, see ControlList),
  * left soft/* menu, right soft/# back.
  * Touch: tap click, drag/flick scroll, long-press play video,
  * footer Menu | Home | Back.
@@ -772,11 +774,20 @@ class BrowserCanvas extends Canvas implements Runnable {
             case KEY_NUM3: app.net.resetHash(); app.net.refresh(); return;
             case KEY_NUM7: app.showUrlInput(); return;
             case KEY_NUM9: app.net.action("op=key&k=Enter"); return;
-            case KEY_NUM0: app.showTextInput("", false); return;
+            case KEY_NUM0:
+                // Login / 2FA / PIN: the page's fields and choices as a list.
+                if (app.assist != FbMidlet.ASSIST_NONE) {
+                    app.showControls();
+                } else {
+                    app.showTextInput("", false);
+                }
+                return;
             default: break;
         }
         if (fire) {
-            if (page != null) {
+            if (page == null && focus == null && app.assist != FbMidlet.ASSIST_NONE) {
+                app.showControls(); // nothing focused yet: the list
+            } else if (page != null) {
                 pageActivate();
             } else {
                 app.net.action("op=activate");

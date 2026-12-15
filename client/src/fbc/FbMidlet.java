@@ -103,7 +103,7 @@ public class FbMidlet extends MIDlet
     private Form inputForm;
     private TextField tfInput;
     private FormButton btnSend;
-    private int textMode; // 0 field, 1 URL, 2 chat message, 3 reader input, 4 server address
+    private int textMode; // 0 field, 1 URL, 2 chat message, 3 reader input, 4 server address, 5 control list field
 
     // Only one command besides Cancel: with two or more, S60 (Nokia E6)
     // hides them behind an "Options" soft key. "Submit with Enter" is a
@@ -252,7 +252,13 @@ public class FbMidlet extends MIDlet
     void menuAction(int action) {
         Displayable cur = display.getCurrent();
         switch (action) {
-            case MenuOverlay.TYPE: showTextInput("", false); break;
+            case MenuOverlay.TYPE:
+                if (assist != ASSIST_NONE && cur == canvas) {
+                    showControls(); // login / PIN: fields and choices as a list
+                } else {
+                    showTextInput("", false);
+                }
+                break;
             case MenuOverlay.ENTER: net.action("op=key&k=Enter"); break;
             case MenuOverlay.URL: showUrlInput(); break;
             case MenuOverlay.MESSENGER: openChat(); break;
@@ -434,7 +440,8 @@ public class FbMidlet extends MIDlet
         assist = "pin".equals(what) ? ASSIST_PIN : ASSIST_LOGIN;
         assistAt = System.currentTimeMillis();
         showBrowser();
-        canvas.toast(assist == ASSIST_PIN ? "Enter your Messenger PIN" : "Log in to Facebook");
+        String hint = canvas.hasPointerEvents() ? "" : " (0: choose)";
+        canvas.toast((assist == ASSIST_PIN ? "Enter your Messenger PIN" : "Log in to Facebook") + hint);
     }
 
     /** X-State of a browser view reply: back to the own screens when done. */
@@ -567,6 +574,30 @@ public class FbMidlet extends MIDlet
                 password ? TextField.PASSWORD : TextField.ANY);
     }
 
+    // ---- Control list (login, 2FA, PIN on keypad phones) ----
+
+    private ControlList controls;
+    private String controlKey;
+
+    /** The browser view's page as a list of its controls (key 0 / FIRE on login and PIN pages). */
+    void showControls() {
+        if (controls == null) {
+            controls = new ControlList(this);
+        }
+        controls.open(false);
+    }
+
+    /** Text box for field k of the control list (password, digits only). */
+    void showControlInput(String k, String label, String value, boolean password, boolean digits) {
+        textMode = 5;
+        controlKey = k;
+        int c = digits ? TextField.NUMERIC : TextField.ANY;
+        if (password) {
+            c |= TextField.PASSWORD;
+        }
+        showInput(label.length() > 0 ? label : "Text", value, c);
+    }
+
     void showUrlInput() {
         textMode = 1;
         showInput("URL", net.currentUrl, TextField.URL);
@@ -673,7 +704,16 @@ public class FbMidlet extends MIDlet
             return;
         }
         display.setCurrent(screen());
-        if (textMode == 3) {
+        if (textMode == 5) {
+            if (controlKey != null) {
+                net.action("op=fill&k=" + Net.urlEncode(controlKey) + "&t=" + Net.urlEncode(s)
+                        + (enter ? "&enter=1" : ""));
+                // The list again, for the next field or the button.
+                if (controls != null) {
+                    controls.open(true);
+                }
+            }
+        } else if (textMode == 3) {
             if (reader != null && readerKey != null) {
                 reader.type(readerKey, s);
             }

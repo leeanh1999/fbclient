@@ -109,7 +109,10 @@ function pageHelpers() {
   // ---- D-pad focus ----
   const SEL = 'a[href], button, input:not([type="hidden"]), textarea, select, [role="button"], ' +
     '[role="link"], [role="tab"], [role="menuitem"], [role="checkbox"], [role="switch"], ' +
-    '[contenteditable="true"], video';
+    // 2FA / checkpoint choices: radios drawn as rows, the input itself hidden
+    // (too small to be a candidate), so its label is.
+    '[role="radio"], [role="option"], [role="menuitemradio"], [role="menuitemcheckbox"], label, ' +
+    '[role="textbox"], [role="combobox"], [contenteditable="true"], video';
   // The highlight is drawn by the phone (X-Focus), not in the page, so a
   // focus move needs no new screenshot.
   let cur = null;
@@ -1584,7 +1587,135 @@ function pageHelpers() {
     return '';
   };
 
-  window.__fbc = { move, target, reveal, videoAt, rect, scrollAt, textDump, pageDump, scrollPos, paneTo, dumpKey, pinnedAt,
+  // ---- Choices for keypad phones (login, 2FA, Messenger's PIN) ----
+  //
+  // Picking a small radio button or a PIN box with the D-pad is hard, so the
+  // phone can show the page's controls as its own list instead. Each one is
+  // { k, kind, flags, n, label, value } in reading order, of the open dialog
+  // if there is one: kind i text field, p password, n a row of n
+  // one-character boxes (a code / PIN), r radio, c checkbox, b button or
+  // link; flags 1 checked, 2 digits. Keys as the reader's (data-fbc-k).
+  const CTL_SEL = EDIT_SEL + ', ' + PRESS_SEL + ', input[type="checkbox"], input[type="radio"], ' +
+    'input[type="submit"], input[type="button"], [role="radio"], [role="menuitemradio"], [role="menuitemcheckbox"]';
+  const RADIO_SEL = 'input[type="radio"], [role="radio"], [role="menuitemradio"]';
+  const CHECK_SEL = 'input[type="checkbox"], [role="checkbox"], [role="switch"], [role="menuitemcheckbox"]';
+  const ctlText = (s) => String(s || '').replace(PUA, '').replace(/\p{Extended_Pictographic}|️/gu, '')
+    .replace(/\s+/g, ' ').trim().normalize('NFC').slice(0, 90);
+  const ctlVisible = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return false;
+    const cs = getComputedStyle(el);
+    return cs.visibility !== 'hidden' && cs.display !== 'none' && parseFloat(cs.opacity) > 0.05;
+  };
+  const byIds = (ids) => ctlText((ids || '').split(/\s+/).map((id) => {
+    const e = id && document.getElementById(id);
+    return e ? e.innerText : '';
+  }).join(' '));
+  const labelOf = (el) => {
+    const lab = ctlText(el.getAttribute('aria-label')) || byIds(el.getAttribute('aria-labelledby'));
+    if (lab) return lab;
+    if (el.labels && el.labels.length) {
+      const t = ctlText(el.labels[0].innerText);
+      if (t) return t;
+    }
+    if (el.matches(EDIT_SEL)) {
+      return ctlText(el.getAttribute('placeholder') || el.getAttribute('data-placeholder') || el.getAttribute('title') ||
+        el.getAttribute('name') || el.getAttribute('autocomplete'));
+    }
+    const img = el.querySelector('img[alt]');
+    return ctlText(el.innerText || el.value || el.getAttribute('title') || (img && img.alt));
+  };
+  const ctlChecked = (el) => {
+    const box = el.matches(RADIO_SEL + ', ' + CHECK_SEL) ? el : el.querySelector(RADIO_SEL + ', ' + CHECK_SEL);
+    if (!box) return false;
+    return box.tagName === 'INPUT' ? box.checked : box.getAttribute('aria-checked') === 'true';
+  };
+  const digits = (el) => /^(numeric|decimal|tel)$/i.test(el.inputMode || '') || /^(number|tel)$/i.test(el.type || '') ||
+    /one-time-code/i.test(el.getAttribute('autocomplete') || '') || /\\d|0-9/.test(el.getAttribute('pattern') || '');
+  const controls = () => {
+    const dialogs = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]')).filter(ctlVisible);
+    const root = dialogs.length ? dialogs[dialogs.length - 1] : document.body;
+    if (!root) return [];
+    const out = [];
+    const used = new Set();
+    const inside = (el) => {
+      for (let p = el; p && p !== root; p = p.parentElement) if (used.has(p)) return true;
+      return false;
+    };
+    const all = Array.from(root.querySelectorAll(CTL_SEL));
+    for (let i = 0; i < all.length && out.length < 40; i++) {
+      let el = all[i];
+      if (inside(el)) continue;
+      if (el.matches(EDIT_SEL)) {
+        if (!ctlVisible(el) || el.disabled || el.readOnly) continue;
+        // A row of one-character boxes (code, PIN): one entry for all.
+        if (el.tagName === 'INPUT' && el.maxLength === 1) {
+          const boxes = [el];
+          while (i + 1 < all.length && all[i + 1].tagName === 'INPUT' && all[i + 1].maxLength === 1 && ctlVisible(all[i + 1])) {
+            boxes.push(all[++i]);
+          }
+          boxes.forEach((b) => used.add(b));
+          if (boxes.length > 1) {
+            const keys = boxes.map(keyOf);
+            el.setAttribute('data-fbc-boxes', keys.join(','));
+            out.push({ k: keys[0], kind: 'n', flags: 2, n: boxes.length, label: labelOf(el) || (PIN_TEXT.test(root.innerText || '') ? 'PIN' : 'Code'),
+              value: boxes.map((b) => b.value || '').join('') });
+            continue;
+          }
+        }
+        used.add(el);
+        const pass = el.tagName === 'INPUT' && el.type === 'password';
+        const value = el.isContentEditable ? el.innerText : (el.value || '');
+        out.push({ k: keyOf(el), kind: pass ? 'p' : 'i', flags: digits(el) ? 2 : 0, n: pass ? value.length : 0,
+          label: labelOf(el) || (pass ? 'Password' : 'Text'), value: pass ? '' : ctlText(value) });
+        continue;
+      }
+      // A label of a text field: the field is listed itself.
+      if (el.tagName === 'LABEL' && el.control && el.control.matches(EDIT_SEL)) continue;
+      // A wrapper holding a text field: list the field instead.
+      if (el.querySelector(EDIT_SEL)) continue;
+      // A radio / checkbox drawn by its row: press the row (the input itself
+      // is often invisible or a few pixels wide).
+      if (el.tagName === 'INPUT' && /^(radio|checkbox)$/i.test(el.type) && !ctlVisible(el)) {
+        el = el.closest('label') || (el.labels && el.labels[0]) ||
+          el.closest('[role="button"], [role="radio"], [role="checkbox"], [data-action-id]') || el.parentElement;
+        if (!el || inside(el)) continue;
+      }
+      if (!ctlVisible(el)) continue;
+      const ctl = el.tagName === 'LABEL' && el.control ? el.control : null;
+      const radio = el.matches(RADIO_SEL) || (ctl && ctl.matches(RADIO_SEL)) || !!el.querySelector(RADIO_SEL);
+      const check = !radio && (el.matches(CHECK_SEL) || (ctl && ctl.matches(CHECK_SEL)) || !!el.querySelector(CHECK_SEL));
+      let label = labelOf(el);
+      if (!label && (radio || check)) {
+        // The text next to it: the nearest ancestor with a short text.
+        for (let p = el.parentElement, d = 0; p && p !== root && d < 4 && !label; p = p.parentElement, d++) {
+          const t = ctlText(p.innerText);
+          if (t.length < 120) label = t;
+        }
+      }
+      if (!label) continue;
+      used.add(el);
+      if (ctl) used.add(ctl);
+      const on = ctl ? ctl.checked : ctlChecked(el);
+      out.push({ k: keyOf(el), kind: radio ? 'r' : check ? 'c' : 'b', flags: on ? 1 : 0, n: 0, label, value: '' });
+    }
+    return out;
+  };
+  // Where to click each box of control k (one for a single field), brought
+  // into view.
+  const controlBoxes = (k) => {
+    const el = document.querySelector(`[data-fbc-k="${k}"]`);
+    if (!el) return null;
+    el.scrollIntoView({ block: 'center', behavior: 'instant' });
+    return (el.getAttribute('data-fbc-boxes') || k).split(',')
+      .map((kk) => document.querySelector(`[data-fbc-k="${kk}"]`)).filter(Boolean)
+      .map((b) => {
+        const r = b.getBoundingClientRect();
+        return { x: r.left + Math.min(r.width / 2, 60), y: r.top + r.height / 2 };
+      });
+  };
+
+  window.__fbc = { move, target, reveal, controls, controlBoxes, videoAt, rect, scrollAt, textDump, pageDump, scrollPos, paneTo, dumpKey, pinnedAt,
     needs, readerDump, readerTarget, readerCount, feedDump, feedTarget, feedCount: () => feedBlocks().length,
     chatList, chatThread, chatTarget, chatScroll, chatKeys: () => chatRows().map((a) => chatKey(a.getAttribute('href'))), chatState: () => (chatLog() ? 'thread' : chatRows().length ? 'list' : ''),
     clear: () => mark(null) };
@@ -2028,6 +2159,47 @@ async function runAction(s, q) {
       }
       await page.mouse.click(t.x, t.y);
       s.clickAt = Date.now();
+      await settle(page, 500);
+      break;
+    }
+    case 'pick': {
+      // An entry of the phone's control list (/c): press it.
+      const t = await page.evaluate((k) => (window.__fbc ? window.__fbc.readerTarget(k) : null), q.get('k') || '')
+        .catch(() => null);
+      if (!t) break;
+      await page.evaluate(() => window.__fbc && window.__fbc.clear()).catch(() => {});
+      await page.mouse.click(t.x, t.y);
+      s.clickAt = Date.now();
+      await settle(page, 600);
+      break;
+    }
+    case 'fill': {
+      // A text field of the control list: replace its text with t. A row of
+      // one-character boxes (code, PIN) gets one character per box.
+      const text = q.get('t') || '';
+      const boxes = await page.evaluate((k) => (window.__fbc ? window.__fbc.controlBoxes(k) : null), q.get('k') || '')
+        .catch(() => null);
+      if (!boxes || !boxes.length) break;
+      await page.evaluate(() => window.__fbc && window.__fbc.clear()).catch(() => {});
+      s.clickAt = Date.now();
+      if (boxes.length > 1) {
+        const chars = Array.from(text);
+        for (let i = 0; i < boxes.length && i < chars.length; i++) {
+          await page.mouse.click(boxes[i].x, boxes[i].y);
+          await page.keyboard.press('Control+A');
+          await page.keyboard.type(chars[i]);
+          await sleep(80);
+        }
+      } else {
+        await page.mouse.click(boxes[0].x, boxes[0].y);
+        await sleep(150);
+        await page.keyboard.press('Control+A');
+        await page.keyboard.press('Backspace');
+        // Typed key by key: code fields react to key events, not inserted text.
+        if (text.length <= 40) await page.keyboard.type(text, { delay: 25 });
+        else await page.keyboard.insertText(text);
+      }
+      if (q.get('enter')) await page.keyboard.press('Enter');
       await settle(page, 500);
       break;
     }
@@ -2485,7 +2657,13 @@ async function waitPosts(v, min, ms) {
 // dropped it meanwhile.
 function mergeFeed(s, stories) {
   const list = s.feed || (s.feed = []);
-  let at = -1;
+  // New posts ahead of the first known one in the dump go just above that
+  // post, not at the top of the list: the page drops posts scrolled far away
+  // and a half-rendered post gets another key, so the dump's first post is
+  // often unknown while the phone is far down (a new first post sent the
+  // phone's view to the top). None known: after the rest.
+  const first = stories.find((p) => list.some((o) => o.k === p.k));
+  let at = first ? list.findIndex((o) => o.k === first.k) - 1 : list.length - 1;
   for (const p of stories) {
     const i = list.findIndex((o) => o.k === p.k);
     if (i >= 0) {
@@ -2595,11 +2773,22 @@ async function feedAction(s, q) {
     const target = () => page.evaluate(([k, w, i]) => (window.__fbc ? window.__fbc.feedTarget(k, w, i) : null),
       [q.get('k') || '', op, parseInt(q.get('i') || '0', 10)]).catch(() => null);
     let t = await target();
-    for (let end = Date.now() + 3000; !t && Date.now() < end;) {
+    for (let end = Date.now() + 5000; !t && Date.now() < end;) {
       await sleep(250);
       t = await target();
     }
+    // feedTarget scrolls the spot into view; on a slow CPU images and posts
+    // still load around it and move it. Tap once it stays put.
+    for (let i = 0; t && i < 6; i++) {
+      await sleep(120);
+      const t2 = await target();
+      if (!t2) break;
+      const still = Math.abs(t2.x - t.x) < 3 && Math.abs(t2.y - t.y) < 3;
+      t = t2;
+      if (still) break;
+    }
     if (!t) {
+      log('feed', s.id, op, 'post not found', q.get('k'), await feedCount(v), 'blocks');
       out.err = 'Post not found, reload the feed';
     } else {
       const before = page.url();
@@ -2612,7 +2801,7 @@ async function feedAction(s, q) {
           for (let end = Date.now() + ms; page.url() === before && Date.now() < end;) await sleep(150);
           return page.url() !== before;
         };
-        let ok = op === 'share' || await opened(op === 'media' ? 3000 : 5000);
+        let ok = op === 'share' || await opened(op === 'media' ? 4000 : 8000);
         if (!ok && op === 'media') {
           // A photo that opens nothing at this width: open its post.
           await page.keyboard.press('Escape').catch(() => {});
@@ -2620,7 +2809,7 @@ async function feedAction(s, q) {
             .catch(() => null);
           if (p2) {
             await page.mouse.click(p2.x, p2.y);
-            ok = await opened(5000);
+            ok = await opened(8000);
           }
         }
         if (ok) {
@@ -2629,6 +2818,7 @@ async function feedAction(s, q) {
           syncView(v);
           return out;
         }
+        log('feed', s.id, op, 'tap opened nothing at', Math.round(t.x), Math.round(t.y), page.url());
         out.err = 'Could not open it, try again';
       } else {
         await sleep(800); // like: the button turns blue
@@ -2640,6 +2830,33 @@ async function feedAction(s, q) {
   mergeFeed(s, d.stories);
   out.body = Buffer.from(encodeFeed(s, s.feed || [], v.scale), 'utf8');
   return out;
+}
+
+// ---- Control list (/c) ----
+//
+// The controls of the browser view's page (__fbc.controls), one per line:
+//   C key kind flags n label value
+// for the phone's own list on login, 2FA and PIN pages, where a keypad
+// phone can hardly reach a small radio button or a PIN box with the D-pad.
+// Entries are pressed with /a op=pick&k=, fields filled with op=fill&k=&t=.
+async function serveControls(res, q) {
+  const p = viewParams(q);
+  if (!p.id) {
+    res.writeHead(400);
+    return res.end('missing id');
+  }
+  const s = await getSession(p.id, p.w, p.h, p.zoom, p.ov, p.rs);
+  const job = s.chain.then(() => active(s).page.evaluate(() => (window.__fbc ? window.__fbc.controls() : [])));
+  s.chain = job.catch(() => {}).then(() => s.switching);
+  const list = await job.catch((e) => {
+    log('controls', e.message.split('\n')[0]);
+    return [];
+  });
+  const field = (t) => String(t == null ? '' : t).replace(/[\t\r\n]/g, ' ');
+  const body = Buffer.from(list.map((c) => ['C', c.k, c.kind, c.flags, c.n, field(c.label), field(c.value)].join('\t'))
+    .join('\n'), 'utf8');
+  res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': body.length });
+  res.end(body);
 }
 
 async function serveFeed(res, q) {
@@ -3620,6 +3837,7 @@ async function handle(req, res) {
   if (u.pathname === '/f') return serveFeed(res, q);
   if (u.pathname === '/m') return serveChat(res, q);
   if (u.pathname === '/p') return serveReader(res, q);
+  if (u.pathname === '/c') return serveControls(res, q);
   if (u.pathname === '/vs') {
     res.writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' });
     return res.end(videoStatus(q.get('k') || ''));

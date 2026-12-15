@@ -161,6 +161,8 @@ images for the first view, then only new images while scrolling.
 | nav | u | open URL |
 | move | d=u/d/l/r | move the D-pad focus; scrolls to it. Without a scroll: `204`, no screenshot |
 | activate | | press the focused element (or `X-Video-Offer` if it is a video) |
+| pick | k | press entry k of the control list (`/c`) |
+| fill | k, t, enter=1 (optional) | replace the text of field k of the control list with t (a row of code / PIN boxes: one character per box), then Enter with `enter` |
 | back / fwd / reload / home | | |
 | video | x,y (optional) | start video download; returns `X-Video: <k>` or `X-Video-Err` |
 | nextvideo | | next reel / next video in the feed, as `video` (after `prevvideo`: the next one played) |
@@ -198,6 +200,20 @@ elsewhere), and for key 9 in the reader (the same page as before). Each screen
 uses one of the browser's two view tabs; the other closes after `DESK_IDLE_MIN` / `MOB_IDLE_MIN`,
 and `/img` renders in a tab of its own. Every view tab blocks tracking, ads and feed video
 downloads (the server plays video through yt-dlp).
+
+### Control list (`/c`)
+On login, 2FA and PIN pages a keypad phone can hardly reach a small radio button or a PIN box with
+the D-pad, so key 0, FIRE with nothing focused or Menu → Type text there open the page's controls
+as the phone's own list (`ControlList`). `GET /c?<view params>` lists the controls of the browser
+view's page (of its open dialog, if any) in reading order (`__fbc.controls`), one tab-separated
+line each, `text/plain` UTF-8:
+
+`C key kind flags n label value`: kind `i` text field, `p` password (n = its length, no value),
+`n` a row of n one-character boxes (a code or PIN, one entry), `r` radio, `c` checkbox, `b` button
+or link; flags 1 checked, 2 digits only. Keys are the reader's (`data-fbc-k`). A radio drawn by
+its row (the input invisible or a few px wide) is listed as the row. The phone presses an entry with
+`/a op=pick&k=`, and asks for a field's text (digits-only box for flag 2), then sends
+`/a op=fill&k=&t=` and shows the list again.
 
 ### Reader screen (`/p`)
 `__fbc.readerDump` turns the page into rows in reading order: items whose boxes overlap
@@ -327,6 +343,8 @@ long-press = play video under finger. Footer (touch screens): Menu · Home · Ba
 
 Menu: bottom sheet over the dimmed page with icon tiles — Type text, Enter, Go to URL, Messenger,
 Play video, Forward, Reload, Settings, Exit (+ Home on keypad-only phones). Arrows + FIRE or tap.
+On login / PIN pages, Type text (also key 0, or FIRE with nothing focused) opens the control list
+(see `/c`).
 
 Settings ends with an on-screen **Save** button. BlackBerry OS 7 ignores a StringItem button's
 command, so there it is a self-drawn `FormButton` (CustomItem), and Escape also saves.

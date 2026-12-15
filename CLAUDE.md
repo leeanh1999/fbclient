@@ -87,7 +87,9 @@ chat list and thread, polled; Messenger) · `ReaderCanvas` / `ReaderRow` (every 
 `/p`: rows of text runs, images, inputs, flowed and drawn here). The browser view (`BrowserCanvas`)
 is only for logging in and Messenger's PIN (`X-Need` / `X-State`, `FbMidlet.assist`), plus key 9 in
 the reader; it asks `/a` without `m=` and shows plain screenshots (text in the image; page and text
-mode drew it with phone fonts, which cut lines short with "...") · `ImageSource` (those screens' images for `ImageLoader`)
+mode drew it with phone fonts, which cut lines short with "...") · `ControlList` (login / 2FA /
+PIN pages on keypad phones: the page's fields, radios and buttons from `/c` as a native List; key 0,
+FIRE with nothing focused or Menu > Type text; `/a op=pick` / `op=fill`) · `ImageSource` (those screens' images for `ImageLoader`)
 · `Splash` / `SplashTick` (logo loading screen: the browser view switching Facebook/Messenger,
 the feed and chat screens opened from another screen until their first reply)
 · `Kinetic` (touch scrolling that goes on after a swipe, stepped in each screen's paint) · `FrameTick`

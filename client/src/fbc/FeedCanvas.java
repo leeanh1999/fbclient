@@ -78,6 +78,10 @@ class FeedCanvas extends Canvas implements Runnable, ImageSource {
     final Splash splash;
     private String hash = "";
     private int moreAsked = -1;
+    // After a reply: the post that was at the top of the view and how far
+    // into it the view was, so layout() puts the view back on it.
+    private String anchorKey;
+    private int anchorOff;
 
     private String msg;
     private long msgUntil;
@@ -200,7 +204,7 @@ class FeedCanvas extends Canvas implements Runnable, ImageSource {
             if (h != null) {
                 hash = h;
             }
-            apply(list);
+            apply(list, params.indexOf("fresh=1") >= 0);
         } finally {
             Net.close(in, hc);
         }
@@ -278,14 +282,37 @@ class FeedCanvas extends Canvas implements Runnable, ImageSource {
         return i;
     }
 
-    /** New posts: keep the focus on the same post, the view where it was. */
-    private void apply(Vector list) {
+    /**
+     * New posts: keep the focus on the same post and the view on the post it
+     * showed, even when posts were added or dropped above it (a new first
+     * post no longer sends the view to the top). toTop: a reload.
+     */
+    private void apply(Vector list, boolean toTop) {
         synchronized (this) {
             Vector old = posts;
             String focusKey = focusPost >= 0 && focusPost < old.size()
                     ? ((FeedPost) old.elementAt(focusPost)).key : null;
-            boolean same = old.size() > 0 && list.size() > 0
-                    && ((FeedPost) old.elementAt(0)).key.equals(((FeedPost) list.elementAt(0)).key);
+            // The post drawn at the top of the view (old layout).
+            String topKey = null;
+            int topOff = 0;
+            if (old == laidOut && postTop.length == old.size()) {
+                for (int i = old.size() - 1; i >= 0; i--) {
+                    if (postTop[i] <= shownSy) {
+                        topKey = ((FeedPost) old.elementAt(i)).key;
+                        topOff = shownSy - postTop[i];
+                        break;
+                    }
+                }
+            }
+            boolean same = false;
+            if (!toTop && topKey != null) {
+                for (int i = 0; i < list.size(); i++) {
+                    if (((FeedPost) list.elementAt(i)).key.equals(topKey)) {
+                        same = true;
+                        break;
+                    }
+                }
+            }
             // Unchanged posts: keep the old objects, already laid out.
             Hashtable byKey = new Hashtable();
             for (int i = 0; i < old.size(); i++) {
@@ -303,10 +330,15 @@ class FeedCanvas extends Canvas implements Runnable, ImageSource {
             layoutW = -1;
             focusPost = -1;
             if (!same) {
+                anchorKey = null;
                 sy = 0;
                 shownSy = 0;
                 moreAsked = -1;
-            } else if (focusKey != null) {
+            } else {
+                anchorKey = topKey;
+                anchorOff = topOff;
+            }
+            if (same && focusKey != null) {
                 for (int i = 0; i < list.size(); i++) {
                     if (((FeedPost) list.elementAt(i)).key.equals(focusKey)) {
                         focusPost = i;
@@ -350,6 +382,17 @@ class FeedCanvas extends Canvas implements Runnable, ImageSource {
             y += p.height + FeedPost.GAP;
         }
         contentH = y + 48; // room for "Loading..." at the end
+        if (anchorKey != null) {
+            for (int i = 0; i < n; i++) {
+                if (((FeedPost) list.elementAt(i)).key.equals(anchorKey)) {
+                    int ease = sy - shownSy; // keep a scroll on its way
+                    shownSy = postTop[i] + anchorOff;
+                    sy = shownSy + ease;
+                    break;
+                }
+            }
+            anchorKey = null;
+        }
         sy = FbMidlet.clamp(sy, 0, maxScroll());
         shownSy = FbMidlet.clamp(shownSy, 0, maxScroll());
         return list;
