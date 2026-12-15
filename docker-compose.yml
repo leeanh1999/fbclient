@@ -37,6 +37,9 @@ services:
       - RENDERER_LIMIT=4
       # Update yt-dlp on every start (Facebook changes break old versions).
       - YTDLP_AUTO_UPDATE=1
+      # The app for phones at http://<server>:5080/app/ (latest release,
+      # re-fetched every this many hours).
+      # - APP_UPDATE_HOURS=6
 
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/ping').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]

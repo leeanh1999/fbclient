@@ -12,6 +12,11 @@ backlight helper for video: BlackBerry refuses to install a jar that mentions No
 preverified (class 45 + StackMap) for real phones (Nokia E6 / S60). On its first start the app asks
 for the server address (e.g. `http://192.168.1.10:5080`); Menu → Settings → Server changes it.
 
+Over the air: the server itself hands out the app at `http://<server>:5080/app/` (open it in the
+phone's browser and pick the `.jad`; a BlackBerry asking for `FbClient.jad` gets `FbClient-bb`). It
+fetches the latest release into `<DATA_DIR>/app` at start and every `APP_UPDATE_HOURS` (6), with the
+J2ME MIME types and no access key; `APP_RELEASE_URL=` (empty) stops the fetching.
+
 ## Deploy with Docker (x86 server or Synology NAS)
 1. Put [`docker-compose.yml`](docker-compose.yml) and [`deploy.sh`](deploy.sh) in one folder on the
    server (Synology: Container Manager → Project → Create, paste the compose file). Image

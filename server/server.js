@@ -1805,6 +1805,13 @@ async function launchBrowser(s) {
       const v = active(s);
       if (v && url && url !== 'about:blank') await v.page.goto(url).catch(() => {});
     });
+    // Chrome exited or was killed (not by closeSession, which clears s.ctx
+    // first): the next request starts the session again.
+    ctx.on('close', () => {
+      if (s.ctx !== ctx) return;
+      log('browser gone', s.id);
+      s.dead = s.dead || 'browser gone';
+    });
     s.ctx = ctx;
     return ctx;
   })().finally(() => {
@@ -1861,6 +1868,13 @@ async function launchView(s, mode) {
   await cdp.send('Network.setBlockedURLs', { urls: BLOCKED_URLS }).catch((e) => log('block', e.message));
   // oy: CSS offset of the phone's view inside the (taller) viewport.
   const view = { mode, ctx: s.ctx, page, cdp, scale, margin, oy: 0, lastUrl: '' };
+  // The renderer died (killed for memory, e.g. under a container's memory
+  // limit): the tab answers nothing any more, so the next request starts the
+  // session again (openSession).
+  page.on('crash', () => {
+    log('crash', s.id, mode, 'tab', page.url());
+    if (s[mode] === view) s.dead = s.dead || mode + ' tab crashed';
+  });
   // A freshly loaded document starts scrolled to the top.
   page.on('domcontentloaded', () => {
     view.oy = 0;
@@ -2028,9 +2042,16 @@ function getSession(id, w, h, zoom, ov, res, start) {
 
 async function openSession(id, w, h, zoom, ov, res, start) {
   let s = sessions.get(id);
-  if (s && (s.w !== w || s.h !== h || s.zoom !== zoom || s.ov !== ov || s.res !== res)) {
-    // Viewport changed: relaunch; profiles on disk keep the login.
-    const url = active(s).page.url();
+  if (s && (s.dead || s.w !== w || s.h !== h || s.zoom !== zoom || s.ov !== ov || s.res !== res)) {
+    // Viewport changed, or Chrome / a tab died: relaunch; profiles on disk
+    // keep the login.
+    if (s.dead) log('session restart', id, s.dead);
+    let url = '';
+    try {
+      url = active(s).page.url();
+    } catch (e) {
+      // no view left
+    }
     sessions.delete(id);
     await closeSession(s);
     s = await createSession(id, w, h, zoom, ov, res);
@@ -2510,6 +2531,12 @@ async function imgPage(s) {
     s.img = ip;
     ip.ready = ownPage(s, false).then((pg) => {
       ip.page = pg;
+      // Out of memory: a new image tab next time (the views carry on).
+      pg.on('crash', () => {
+        log('crash', s.id, 'img tab');
+        if (s.img === ip) s.img = null;
+        pg.close().catch(() => {});
+      });
     });
     ip.ready.catch(() => {
       if (s.img === ip) s.img = null;
@@ -3827,6 +3854,15 @@ async function handle(req, res) {
     res.writeHead(200, { 'Content-Type': 'text/plain' });
     return res.end('ok');
   }
+  // App downloads: before the access key check (a phone's browser has none).
+  const am = /^\/app\/?([A-Za-z0-9.-]*)$/.exec(u.pathname);
+  if (am) {
+    if (!u.pathname.startsWith('/app/')) {
+      res.writeHead(301, { Location: '/app/' });
+      return res.end();
+    }
+    return serveApp(req, res, am[1]);
+  }
   if (TOKEN && q.get('key') !== TOKEN) {
     res.writeHead(403);
     return res.end('bad key');
@@ -4029,6 +4065,88 @@ async function reapIdle() {
   }
 }
 
+// ---- App downloads (/app/) ----
+//
+// The phone app for over-the-air install: the latest GitHub release's
+// FbClient(-bb).jad/.jar, fetched into <DATA_DIR>/app at start and every
+// APP_UPDATE_HOURS, served with the J2ME MIME types (phones install from
+// the .jad only then). No access key: a phone's browser has none. A
+// BlackBerry asking for FbClient.* gets FbClient-bb.* (it refuses the Nokia
+// build). APP_RELEASE_URL= (empty) turns the fetching off; files put in
+// the folder by hand are served all the same.
+const APP_DIR = path.join(DATA_DIR, 'app');
+const APP_RELEASE_URL = process.env.APP_RELEASE_URL === undefined
+  ? 'https://github.com/leeanh1999/fbclient/releases/latest/download' : process.env.APP_RELEASE_URL;
+const APP_UPDATE_MS = Math.max(0.25, parseFloat(process.env.APP_UPDATE_HOURS || '6') || 6) * 3600000;
+const APP_TYPES = { '.jad': 'text/vnd.sun.j2me.app-descriptor', '.jar': 'application/java-archive' };
+const APP_BUILDS = ['FbClient', 'FbClient-bb'];
+
+async function fetchAppFile(name) {
+  const r = await fetch(APP_RELEASE_URL + '/' + name, { redirect: 'follow', signal: AbortSignal.timeout(120000) });
+  if (!r.ok) throw new Error(name + ': HTTP ' + r.status);
+  return Buffer.from(await r.arrayBuffer());
+}
+
+async function updateApp() {
+  if (!APP_RELEASE_URL) return;
+  fs.mkdirSync(APP_DIR, { recursive: true });
+  for (const b of APP_BUILDS) {
+    try {
+      // Both files first: a .jad names its .jar's size, so they change together.
+      const jar = await fetchAppFile(b + '.jar');
+      const jad = await fetchAppFile(b + '.jad');
+      const jadPath = path.join(APP_DIR, b + '.jad');
+      if (fs.existsSync(jadPath) && fs.readFileSync(jadPath).equals(jad) &&
+        fs.existsSync(path.join(APP_DIR, b + '.jar'))) continue;
+      for (const [ext, buf] of [['.jar', jar], ['.jad', jad]]) {
+        const p = path.join(APP_DIR, b + ext);
+        fs.writeFileSync(p + '.tmp', buf);
+        fs.renameSync(p + '.tmp', p);
+      }
+      const ver = /MIDlet-Version:\s*(\S+)/.exec(jad.toString('utf8'));
+      log('app', b, ver ? ver[1] : '', jar.length, 'bytes');
+    } catch (e) {
+      log('app', b, e.message);
+    }
+  }
+}
+
+function serveApp(req, res, name) {
+  const send = (code, type, body) => {
+    res.writeHead(code, { 'Content-Type': type, 'Content-Length': Buffer.byteLength(body), 'Cache-Control': 'no-store' });
+    res.end(body);
+  };
+  if (!name) {
+    const have = (b) => fs.existsSync(path.join(APP_DIR, b + '.jad'));
+    const ver = (b) => {
+      try {
+        const m = /MIDlet-Version:\s*(\S+)/.exec(fs.readFileSync(path.join(APP_DIR, b + '.jad'), 'utf8'));
+        return m ? ' ' + m[1] : '';
+      } catch (e) {
+        return '';
+      }
+    };
+    const links = [['FbClient', 'Nokia / others'], ['FbClient-bb', 'BlackBerry']].filter(([b]) => have(b))
+      .map(([b, what]) => `<p><a href="${b}.jad">${what}${ver(b)}</a> (<a href="${b}.jar">.jar</a>)</p>`).join('');
+    return send(200, 'text/html; charset=utf-8', '<html><head><title>FbClient</title>' +
+      '<meta name="viewport" content="width=device-width"></head><body><h3>FbClient</h3>' +
+      (links || '<p>Not downloaded yet.</p>') + '</body></html>');
+  }
+  let file = name;
+  if (/BlackBerry/i.test(req.headers['user-agent'] || '') && /^FbClient\.ja[dr]$/.test(file) &&
+    fs.existsSync(path.join(APP_DIR, file.replace('FbClient', 'FbClient-bb')))) {
+    file = file.replace('FbClient', 'FbClient-bb');
+  }
+  const ext = path.extname(file);
+  const p = path.join(APP_DIR, file);
+  if (!APP_BUILDS.includes(path.basename(file, ext)) || !APP_TYPES[ext] || !fs.existsSync(p)) {
+    return send(404, 'text/plain', 'not found');
+  }
+  const body = fs.readFileSync(p);
+  res.writeHead(200, { 'Content-Type': APP_TYPES[ext], 'Content-Length': body.length, 'Cache-Control': 'no-store' });
+  res.end(body);
+}
+
 async function shutdown() {
   log('shutting down');
   for (const s of sessions.values()) await closeSession(s);
@@ -4037,6 +4155,8 @@ async function shutdown() {
 
 setInterval(() => reapIdle().catch((e) => log('reap', e.message)), 60000);
 setInterval(freezeIdle, 5000);
+updateApp().catch((e) => log('app', e.message));
+setInterval(() => updateApp().catch((e) => log('app', e.message)), APP_UPDATE_MS);
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 http.createServer((req, res) => {

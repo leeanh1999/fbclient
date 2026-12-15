@@ -114,10 +114,14 @@ images, so every screen shows emoji).
   client hints, no touch) at the phone's width; plus one tab for `/img`. The old `<id>-desk` profile
   is unused (Messenger asks for its PIN once on this profile). Every view tab blocks tracking, ads
   and feed video downloads (`BLOCKED_URLS`, `Network.setBlockedURLs`). `reapIdle` closes the unused
-  view's tab after `DESK_IDLE_MIN` / `MOB_IDLE_MIN`, the whole browser after `IDLE_MIN`.
+  view's tab after `DESK_IDLE_MIN` / `MOB_IDLE_MIN`, the whole browser after `IDLE_MIN`. A crashed
+view tab or a Chrome that exited (e.g. killed under a container memory limit) marks the session
+`dead`, and the next request relaunches it (`openSession`); a crashed `/img` tab is just replaced.
 - `pageHelpers()` is an init script injected into every page. It runs **in the browser**, not
   Node. It blocks inline video, hides "open app" buttons, and implements D-pad focus navigation as
   `window.__fbc`, used by `op=move/activate/click`.
+- `/app/` (before the `TOKEN` check): the latest release's `FbClient(-bb).jad/.jar` for OTA installs,
+  fetched into `<DATA_DIR>/app` at start and every `APP_UPDATE_HOURS` (`updateApp`, `serveApp`).
 - `handle()` routes `/ping`, `/a` (one action + screenshot; `runAction` switch on `op`), `/img`,
   `/vs` and `/v/<k>.mp4` (video).
 - Text mode (`m=t`): `__fbc.textDump` lists visible text lines, the screenshot hides glyphs
