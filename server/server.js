@@ -1898,6 +1898,32 @@ async function launchView(s, mode) {
   await cdp.send('Network.setBlockedURLs', { urls: BLOCKED_URLS }).catch((e) => log('block', e.message));
   // oy: CSS offset of the phone's view inside the (taller) viewport.
   const view = { mode, ctx: s.ctx, page, cdp, scale, margin, oy: 0, lastUrl: '' };
+  // Network trouble (a feed stuck on its loading placeholder: the posts come
+  // over a WebSocket): failed requests and the tab's WebSockets in the log,
+  // at most 20 lines a minute. Blocked (BLOCKED_URLS) and aborted ones are
+  // left out.
+  let netMinute = 0;
+  let netLines = 0;
+  const netLog = (...a) => {
+    const m = Math.floor(Date.now() / 60000);
+    if (m !== netMinute) {
+      netMinute = m;
+      netLines = 0;
+    }
+    if (netLines++ < 20) log('net', s.id, mode, ...a);
+  };
+  page.on('requestfailed', (r) => {
+    const e = (r.failure() || {}).errorText || '';
+    if (/BLOCKED_BY_CLIENT|ERR_ABORTED/.test(e)) return;
+    netLog('failed', e, r.url().slice(0, 100));
+  });
+  page.on('websocket', (ws) => {
+    const u = ws.url().replace(/\?.*/, '');
+    const t0 = Date.now();
+    netLog('ws open', u);
+    ws.on('socketerror', (e) => netLog('ws error', u, String(e).slice(0, 100)));
+    ws.on('close', () => netLog('ws closed', u, Math.round((Date.now() - t0) / 1000) + 's'));
+  });
   // The renderer died (killed for memory, e.g. under a container's memory
   // limit): the tab answers nothing any more, so the next request starts the
   // session again (openSession).
@@ -2731,7 +2757,7 @@ const DEBUG_DIR = path.join(DATA_DIR, 'debug');
 async function debugShot(page, name, x, y) {
   try {
     fs.mkdirSync(DEBUG_DIR, { recursive: true });
-    await page.evaluate(([px, py]) => {
+    if (x != null) await page.evaluate(([px, py]) => {
       const d = document.createElement('div');
       d.id = '__fbc_dot';
       d.style.cssText = `position:fixed;left:${px - 6}px;top:${py - 6}px;width:12px;height:12px;border-radius:6px;` +
@@ -2937,7 +2963,24 @@ async function feedAction(s, q) {
       }
     }
   }
-  const d = await dumpFeed(v);
+  let d = await dumpFeed(v);
+  if (op === 'load' && !d.stories.length) {
+    // No posts (seen on a just-opened browser): log what the page shows,
+    // keep a screenshot (/debug/feed-empty.jpg), and load it once more.
+    const info = await page.evaluate(() => ({
+      title: document.title,
+      blocks: document.querySelectorAll('[data-tracking-duration-id]').length,
+      dialogs: document.querySelectorAll('[role="dialog"]').length,
+      text: (document.body ? document.body.innerText : '').replace(/\s+/g, ' ').trim().slice(0, 200),
+    })).catch((e) => ({ err: e.message.split('\n')[0] }));
+    log('feed', s.id, 'no posts at', page.url(), JSON.stringify(info));
+    await debugShot(page, 'feed-empty');
+    await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 }).catch((e) => log('feed', e.message));
+    await settle(page, 300);
+    await waitPosts(v, 4, 6000, 800);
+    d = await dumpFeed(v);
+    log('feed', s.id, 'after reload', d.stories.length, 'posts');
+  }
   addRecipes(s, d.recipes);
   mergeFeed(s, d.stories);
   out.body = Buffer.from(encodeFeed(s, s.feed || [], v.scale), 'utf8');
